@@ -1,0 +1,89 @@
+# Egress controls for untrusted runners.
+#
+# REQUIRES a NetworkPolicy implementation. Stock EKS with the VPC CNI does
+# NOT enforce NetworkPolicy unless network policy support is enabled on the
+# CNI addon (or you run Calico / Cilium). Applying this file to a cluster
+# without enforcement gives you a false sense of security and no actual
+# control — verify with the isolation test workflow, do not assume.
+---
+# 1. Default deny all egress in the namespace. Everything below is an
+#    exception to this rule.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-egress
+  namespace: arc-runners-untrusted
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+---
+# 2. DNS only, to the cluster resolver.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns
+  namespace: arc-runners-untrusted
+spec:
+  podSelector:
+    matchLabels:
+      app: gha-runner
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+# 3. Internet egress on 443 — needed to reach GitHub and pull dependencies —
+#    with the metadata service and private ranges carved out.
+#
+#    The `except` blocks are the whole point of this policy:
+#
+#    169.254.169.254/32  the instance metadata service. A pod that reaches it
+#                        can request credentials for the NODE instance role,
+#                        which on a Karpenter cluster can pull from ECR and
+#                        describe EC2. This is the control people forget.
+#    169.254.0.0/16      the rest of link-local, including EKS pod identity
+#                        (169.254.170.23) and the ECS agent endpoint.
+#    10/8, 172.16/12,    RFC1918. Stops a fork PR reaching your RDS, your
+#    192.168/16          internal services, or the Kubernetes API server.
+#
+#    NOTE: this blocks reaching private ECR via a VPC endpoint too. If your
+#    runner image lives in private ECR, the image is pulled by the kubelet
+#    (not the pod), so the pull still works — but a job doing `docker pull`
+#    against private ECR will not. That is intentional for this tier.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-https-egress-public-only
+  namespace: arc-runners-untrusted
+spec:
+  podSelector:
+    matchLabels:
+      app: gha-runner
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 169.254.0.0/16
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+      ports:
+        - protocol: TCP
+          port: 443
+        - protocol: TCP
+          port: 80

@@ -55,13 +55,21 @@ helm/
     values-medium.yaml    │ one release per size; the release name becomes
     values-large.yaml     │ the runs-on label
     values-xlarge.yaml   ─┘
+    values-untrusted.yaml   fork PRs — no cloud identity, no containerMode
 argocd/
   runner-sets-appset.yaml   matrix ApplicationSet: cluster x size
+policy/
+  namespaces.yaml           Pod Security Standards per tier
+  networkpolicy-untrusted.yaml   default-deny egress + allowlist
+  karpenter-nodepools.yaml  tainted node tiers; IMDS hop limit
+.github/workflows/
+  isolation-test.yml        asserts the untrusted tier is actually isolated
 docs/
-  gotchas.md             five things that cost real time — read this one
+  gotchas.md                five things that cost real time — read this one
+  isolation.md              the threat model, attacker-ordered
 ```
 
-**Still to come** (not yet written, listed so the gap is explicit): `terraform/` for Pod Identity and Karpenter NodePools, `policy/` for the untrusted egress allowlist and IMDS block, `helm/runner-set/values-untrusted.yaml`, the isolation test workflow, and cold-start measurements.
+**Still to come** (listed so the gap is explicit): `terraform/` for the Pod Identity associations and the trusted runner's IAM role, and cold-start measurements.
 
 ---
 

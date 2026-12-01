@@ -1,0 +1,89 @@
+# runs-on: arc-untrusted   — for pull requests from forks.
+#
+# Layer on top of values.yaml. This overlay deliberately REMOVES capability
+# rather than adding it. Everything here is a subtraction.
+#
+#   - no AWS identity (no Pod Identity association, no IRSA annotation)
+#   - no containerMode, so the runner has no need to create pods
+#   - dedicated tainted nodes, separate from trusted runners
+#   - scales to zero; fork PR volume is bursty and unpredictable
+#
+# Deploy into the `arc-runners-untrusted` namespace, which must carry the
+# restricted Pod Security Standard (see policy/namespaces.yaml).
+gha-runner-scale-set:
+  runnerScaleSetName: arc-untrusted
+  minRunners: 0
+  maxRunners: 20
+
+  # ---------------------------------------------------------------------------
+  # containerMode is NOT set — and that is the point.
+  #
+  # `kubernetes` mode is the right call for trusted runners: nothing runs
+  # privileged. But it works by having the runner call the Kubernetes API to
+  # create a job pod, which means the runner's service account needs
+  # create-pod permission in its namespace.
+  #
+  # Hand that permission to code from a stranger and you have handed over a
+  # container escape: craft a pod spec with a hostPath mount or a privileged
+  # securityContext and you own the node. The restricted Pod Security Standard
+  # on the namespace blocks the obvious versions of that, but the cleanest
+  # answer is not to grant the permission at all.
+  #
+  # With no containerMode the runner executes job steps directly in its own
+  # container and never touches the API server. The cost: workflows that
+  # declare `container:` or `services:` will fail on this scale set. For fork
+  # pull requests that is an acceptable trade — and arguably a feature, since
+  # it keeps the untrusted surface small and predictable.
+  # ---------------------------------------------------------------------------
+
+  # Default SA with no role binding and no cloud identity.
+  template:
+    metadata:
+      annotations:
+        karpenter.sh/do-not-disrupt: "true"
+        argocd.argoproj.io/compare-options: IgnoreExtraneous
+        argocd.argoproj.io/sync-options: Prune=false
+      labels:
+        app: gha-runner
+        trust-tier: untrusted
+
+    spec:
+      serviceAccountName: arc-untrusted-sa
+      automountServiceAccountToken: false
+
+      # Separate nodes from trusted runners. A container escape lands the
+      # attacker on a node with no trusted workloads on it.
+      nodeSelector:
+        trust-tier: untrusted
+      tolerations:
+        - key: trust-tier
+          operator: Equal
+          value: untrusted
+          effect: NoSchedule
+
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 123
+        fsGroup: 123
+        seccompProfile:
+          type: RuntimeDefault
+
+      # No init container: without containerMode there is no work PVC to chown.
+      containers:
+        - name: runner
+          image: ghcr.io/actions/actions-runner:2.327.1
+          command: ["/home/runner/run.sh"]
+          resources:
+            requests:
+              cpu: 1000m
+              memory: 2Gi
+            limits:
+              cpu: 2000m
+              memory: 4Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false   # the runner writes to _work
+            capabilities:
+              drop:
+                - ALL

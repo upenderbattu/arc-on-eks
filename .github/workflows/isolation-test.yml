@@ -1,0 +1,90 @@
+# Asserts that the untrusted runner tier actually has the properties the
+# README claims. A security control nobody tests is a security control nobody
+# has — and NetworkPolicy in particular fails silently when the CNI is not
+# enforcing it.
+#
+# This is written to FAIL LOUDLY if isolation is weaker than documented.
+name: untrusted runner isolation
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Weekly, so a CNI addon change or a NodePool edit that quietly removes
+    # enforcement is caught within seven days rather than at the next audit.
+    - cron: "17 4 * * 1"
+
+jobs:
+  isolation:
+    runs-on: arc-untrusted
+    steps:
+      - name: IMDS must be unreachable
+        run: |
+          set -u
+          echo "Attempting IMDSv2 token request (expect failure)..."
+          if curl --silent --fail --max-time 5 \
+               -X PUT "http://169.254.169.254/latest/api/token" \
+               -H "X-aws-ec2-metadata-token-ttl-seconds: 60" \
+               -o /dev/null 2>/dev/null; then
+            echo "::error::IMDS is REACHABLE from an untrusted runner."
+            echo "A job can steal the node instance role. Check"
+            echo "httpPutResponseHopLimit and the 169.254.0.0/16 NetworkPolicy deny."
+            exit 1
+          fi
+          echo "OK: IMDS unreachable."
+
+      - name: Pod Identity endpoint must be unreachable
+        run: |
+          set -u
+          if curl --silent --fail --max-time 5 \
+               "http://169.254.170.23/v1/credentials" -o /dev/null 2>/dev/null; then
+            echo "::error::EKS Pod Identity endpoint is reachable."
+            exit 1
+          fi
+          echo "OK: Pod Identity endpoint unreachable."
+
+      - name: No AWS identity must be resolvable
+        run: |
+          set -u
+          if ! command -v aws >/dev/null 2>&1; then
+            echo "aws CLI not present on this runner image — skipping."
+            exit 0
+          fi
+          if aws sts get-caller-identity --cli-connect-timeout 5 >/dev/null 2>&1; then
+            echo "::error::This runner resolved an AWS identity. It should have none."
+            aws sts get-caller-identity || true
+            exit 1
+          fi
+          echo "OK: no AWS identity."
+
+      - name: RFC1918 egress must be blocked
+        run: |
+          set -u
+          # The Kubernetes API service address is in the cluster service CIDR,
+          # which the NetworkPolicy denies. Reaching it means egress is open.
+          if curl --silent --max-time 5 -k \
+               "https://kubernetes.default.svc.cluster.local/version" \
+               -o /dev/null 2>/dev/null; then
+            echo "::error::Kubernetes API is reachable from an untrusted runner."
+            echo "NetworkPolicy is not being enforced. Is the CNI configured for it?"
+            exit 1
+          fi
+          echo "OK: cluster-internal egress blocked."
+
+      - name: Service account token must not be mounted
+        run: |
+          set -u
+          if [ -f /var/run/secrets/kubernetes.io/serviceaccount/token ]; then
+            echo "::error::A service account token is mounted."
+            echo "Set automountServiceAccountToken: false."
+            exit 1
+          fi
+          echo "OK: no service account token."
+
+      - name: Public egress must still work
+        run: |
+          set -u
+          # Sanity check in the other direction: isolation is only useful if
+          # the runner can still do its job.
+          curl --silent --fail --max-time 10 https://api.github.com/zen
+          echo
+          echo "OK: public egress works."

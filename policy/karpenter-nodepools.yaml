@@ -1,0 +1,146 @@
+# Karpenter NodePools for the two trust tiers.
+#
+# This lives under policy/ rather than terraform/ because the two settings
+# that matter here are security controls, not capacity tuning:
+#
+#   metadataOptions.httpPutResponseHopLimit: 1   blocks IMDS from pods
+#   spec.template.spec.taints                     keeps the tiers apart
+#
+# Replace CLUSTER_NAME throughout.
+---
+apiVersion: karpenter.k8s.aws/v1
+kind: EC2NodeClass
+metadata:
+  name: runners-trusted
+spec:
+  role: KarpenterNodeRole-CLUSTER_NAME
+  amiSelectorTerms:
+    - alias: al2023@latest
+  subnetSelectorTerms:
+    - tags:
+        karpenter.sh/discovery: CLUSTER_NAME
+  securityGroupSelectorTerms:
+    - tags:
+        karpenter.sh/discovery: CLUSTER_NAME
+  metadataOptions:
+    httpEndpoint: enabled
+    httpTokens: required
+    httpProtocolIPv6: disabled
+    # ---------------------------------------------------------------------
+    # 1, not the usual 2.
+    #
+    # IMDS replies are IP packets with a TTL. A request from the host itself
+    # needs 1 hop. A request from a pod crosses the container network bridge
+    # first, so its reply needs 2. Setting the limit to 1 means pod-originated
+    # IMDS requests get a reply that dies before it arrives.
+    #
+    # Why it matters: without this, any pod can ask IMDS for credentials for
+    # the NODE instance role. On a Karpenter cluster that role can pull from
+    # ECR, describe EC2, and usually more. IRSA and Pod Identity scoping are
+    # irrelevant if the node role is one curl away.
+    #
+    # BEFORE YOU SET THIS: anything in the cluster still getting AWS
+    # credentials from IMDS rather than IRSA/Pod Identity will break. That is
+    # the intent, but find out which workloads those are first.
+    #
+    # hostNetwork pods bypass this entirely — they are on the host network, so
+    # 1 hop is enough. The NetworkPolicy deny on 169.254.0.0/16 is the second
+    # layer for that reason.
+    # ---------------------------------------------------------------------
+    httpPutResponseHopLimit: 1
+---
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: runners-trusted
+spec:
+  template:
+    metadata:
+      labels:
+        trust-tier: trusted
+    spec:
+      taints:
+        - key: trust-tier
+          value: trusted
+          effect: NoSchedule
+      requirements:
+        - key: karpenter.sh/capacity-type
+          operator: In
+          # On-demand: these jobs gate merges, and a spot interruption gives
+          # 2 minutes, which is not enough for a long test suite.
+          values: ["on-demand"]
+        - key: kubernetes.io/arch
+          operator: In
+          values: ["amd64"]
+        - key: karpenter.k8s.aws/instance-category
+          operator: In
+          values: ["c", "m"]
+      nodeClassRef:
+        group: karpenter.k8s.aws
+        kind: EC2NodeClass
+        name: runners-trusted
+      expireAfter: 168h
+  disruption:
+    consolidationPolicy: WhenEmptyOrUnderutilized
+    consolidateAfter: 1m
+  limits:
+    cpu: "400"
+---
+apiVersion: karpenter.k8s.aws/v1
+kind: EC2NodeClass
+metadata:
+  name: runners-untrusted
+spec:
+  role: KarpenterNodeRole-CLUSTER_NAME
+  amiSelectorTerms:
+    - alias: al2023@latest
+  subnetSelectorTerms:
+    - tags:
+        karpenter.sh/discovery: CLUSTER_NAME
+  securityGroupSelectorTerms:
+    - tags:
+        karpenter.sh/discovery: CLUSTER_NAME
+  metadataOptions:
+    httpEndpoint: enabled
+    httpTokens: required
+    httpProtocolIPv6: disabled
+    httpPutResponseHopLimit: 1
+---
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: runners-untrusted
+spec:
+  template:
+    metadata:
+      labels:
+        trust-tier: untrusted
+    spec:
+      taints:
+        - key: trust-tier
+          value: untrusted
+          effect: NoSchedule
+      requirements:
+        - key: karpenter.sh/capacity-type
+          operator: In
+          # Spot is fine here: fork PR jobs are short and re-runnable, and
+          # nothing downstream depends on them completing.
+          values: ["spot"]
+        - key: kubernetes.io/arch
+          operator: In
+          values: ["amd64"]
+        - key: karpenter.k8s.aws/instance-category
+          operator: In
+          values: ["c", "m"]
+      nodeClassRef:
+        group: karpenter.k8s.aws
+        kind: EC2NodeClass
+        name: runners-untrusted
+      # Short expiry forces recycling. If untrusted code does manage to
+      # persist something on a node, the node does not live long.
+      expireAfter: 8h
+  disruption:
+    consolidationPolicy: WhenEmptyOrUnderutilized
+    consolidateAfter: 1m
+  limits:
+    cpu: "200"

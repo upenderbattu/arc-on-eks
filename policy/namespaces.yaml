@@ -1,0 +1,51 @@
+# Runner namespaces, with Pod Security Standards enforced.
+#
+# The untrusted namespace gets `restricted` enforced, not just audited. Even
+# though the untrusted runner has no pod-create permission (see
+# values-untrusted.yaml), this is the backstop: if a future change ever turns
+# containerMode back on, the admission controller refuses hostPath mounts,
+# privileged containers, host namespaces and root execution.
+#
+# Defence in depth means assuming the first control gets removed by someone
+# who did not read the comment.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: arc-controller
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: arc-runners
+  labels:
+    # Trusted runners use containerMode: kubernetes, which needs to create job
+    # pods. Those pods are not themselves privileged, so `baseline` enforced
+    # with `restricted` audited is the workable setting. Tighten to restricted
+    # once you have confirmed your job pods comply.
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: arc-runners-untrusted
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+---
+# Service account for untrusted runners. No RoleBinding anywhere, no cloud
+# identity annotation. It exists only so the pod does not use `default`.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: arc-untrusted-sa
+  namespace: arc-runners-untrusted
+automountServiceAccountToken: false
