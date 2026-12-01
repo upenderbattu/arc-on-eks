@@ -8,7 +8,30 @@ gha-runner-scale-set:
   # Pre-existing Secret, created by External Secrets Operator from your secret
   # manager. Must contain github_app_id, github_app_installation_id and
   # github_app_private_key. Never commit the private key.
+  #
+  # ARC resolves this secret in the RUNNER's namespace, not the controller's.
+  # With one shared controller and several runner namespaces you need the
+  # secret in each of them — an ESO ClusterExternalSecret selecting runner
+  # namespaces by label does this without copying material around by hand.
   githubConfigSecret: arc-github-app
+
+  # ---------------------------------------------------------------------------
+  # Runner groups are the GitHub-side isolation boundary, and the one most
+  # easily forgotten.
+  #
+  # NetworkPolicy and taints control what a runner can reach once it is
+  # running. They say nothing about WHICH REPOSITORIES are allowed to send
+  # jobs to it. With an org-scoped githubConfigUrl and no runner group, every
+  # repository in the org can target `runs-on: arc-small` — including a
+  # repository you have never looked at.
+  #
+  # A runner group is configured on the GitHub side with an allowed-repository
+  # list; the scale set joins it by name. Set this, and scope the group.
+  #
+  # Omit for a repo-scoped githubConfigUrl, where the repository itself is
+  # already the boundary.
+  # ---------------------------------------------------------------------------
+  runnerGroup: "platform-runners"
 
   # Empty value stops Argo CD's instance label being propagated onto the
   # ephemeral runner pods. Belt and braces alongside the controller's
@@ -46,6 +69,43 @@ gha-runner-scale-set:
   controllerServiceAccount:
     namespace: arc-controller
     name: arc-controller-sa
+
+  # ---------------------------------------------------------------------------
+  # The listener pod needs an explicit spec if the namespace enforces Pod
+  # Security Standards.
+  #
+  # Each scale set gets a listener pod that long-polls GitHub. The controller's
+  # default listener spec carries no securityContext and no resource requests.
+  # Under `restricted` PSS — or any admission policy requiring requests and
+  # limits — that pod is DENIED at admission. The scale set then never
+  # registers, and the failure surfaces as "my runners never appear" with
+  # nothing obviously wrong in the controller logs.
+  #
+  # This is easy to miss because it only bites once you harden the namespace,
+  # which is usually after you got runners working.
+  # ---------------------------------------------------------------------------
+  listenerTemplate:
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: listener
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 256Mi
 
   template:
     metadata:

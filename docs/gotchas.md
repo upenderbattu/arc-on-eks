@@ -1,6 +1,6 @@
 # Gotchas
 
-Five things that cost real time. None of them are in the ARC quickstart.
+Nine things that cost real time. None of them are in the ARC quickstart.
 
 ---
 
@@ -116,6 +116,65 @@ Related: if you put runners on spot, the 2-minute interruption notice is not eno
 `runs-on:` in every workflow across the org matches the **runner scale set name**, which the chart derives from the Helm release name. Rename a release and you break every workflow that referenced it, in repositories you do not own.
 
 Decide the naming scheme before the first install, keep it boring and sized (`arc-small`, `arc-large`), and treat a rename as a migration: stand up the new name, ask teams to move, then remove the old one.
+
+---
+
+## 6. Runner groups, or any repo in the org can use your runners
+
+**Symptom.** None, until you look at who has been running jobs on your runners.
+
+**Cause.** `runs-on:` matches on the scale set name. With an org-scoped `githubConfigUrl` and no runner group, **every repository in the organisation** can target your scale set. NetworkPolicy and node taints govern what a runner can reach once it is running; they say nothing about which repositories may send jobs to it.
+
+**Fix.** Create a runner group on the GitHub side with an explicit allowed-repository list, and have the scale set join it:
+
+```yaml
+gha-runner-scale-set:
+  runnerGroup: "platform-runners"
+```
+
+Two boundaries, and you need both: the runner group decides *who can send work*, the NetworkPolicy and taints decide *what that work can touch*. A multi-tenant setup typically derives the group name per tenant — `<team>-<env>` — so a team's runners are only reachable from that team's repositories.
+
+Not needed for a repo-scoped `githubConfigUrl`, where the repository is already the boundary.
+
+---
+
+## 7. The listener pod is denied by Pod Security Standards
+
+**Symptom.** Runners never appear. The scale set exists, the controller logs look unremarkable, `kubectl get pods` shows no listener.
+
+**Cause.** Each scale set gets a listener pod that long-polls GitHub. The controller's default listener spec has no `securityContext` and no resource requests. Under `restricted` PSS, or any admission policy requiring requests and limits, it is rejected at admission.
+
+This bites *after* you harden the namespace — so it looks like the hardening broke something unrelated.
+
+**Fix.** Pin a compliant listener spec via `listenerTemplate` (see `helm/runner-set/values.yaml`). Note the asymmetry: the **controller** is a Go binary that does not write its root filesystem, so `readOnlyRootFilesystem: true` is fine there. The **runner** unpacks and self-updates under `/home/runner` and `/tmp`, so it needs a writable rootfs and therefore a policy exception scoped to runner namespaces.
+
+---
+
+## 8. Using the chart vs writing the CR yourself
+
+Two traps that only exist if you bypass `gha-runner-scale-set` and write the `AutoscalingRunnerSet` CR directly — worth knowing because they explain what the chart is doing for you.
+
+**`restartPolicy` must be `Never`.** An ephemeral runner's JIT registration is valid for exactly one session. Kubernetes defaults an unset `restartPolicy` to `Always`, so when the runner exits the kubelet restarts `run.sh` in place, it re-registers with an already-consumed registration, GitHub answers `Registration ... was not found`, and the pod crashloops on a 5-minute backoff while ARC hangs in its deletion finaliser. The chart handles this (`autoscalingrunnerset.yaml`: `{{- if not .Values.template.spec.restartPolicy }} restartPolicy: Never`), so chart users never see it.
+
+**`app.kubernetes.io/version` must equal the controller's build version.** The controller reaps any `AutoscalingRunnerSet` whose version label differs from its own, so a hand-written CR without it is deleted on every reconcile and never registers. The chart stamps it from `.Chart.AppVersion`.
+
+**So why would anyone write the CR directly?** Multi-tenancy. One shared controller with a cluster-wide watch, reconciling runner sets that land in per-team namespaces, is a much better fit for a self-service platform than one Helm release per tenant. The cost is re-implementing the above, plus granting the shared controller a manager `Role` in each runner namespace — pods, pods/status, secrets, serviceaccounts, roles, rolebindings — because the chart normally co-installs that next to its own controller.
+
+That is a reasonable trade at platform scale. It is a bad trade for one team, which is why this repo uses the chart.
+
+---
+
+## 9. Don't ship runner logs to your log platform
+
+Not a failure, a bill.
+
+A runner streams the entire stdout of every job — every compile line, every test name, every `npm install` — to the container log. If you have a cluster-wide log shipper, all of it gets read, parsed, shipped and indexed.
+
+And nobody reads it there. The same output is already in the GitHub Actions log, which is where anyone debugging a job actually looks.
+
+Exclude runner namespaces at the shipper. Most have a native mechanism — a namespace label the agent checks, or a path exclusion. Labelling the namespace is better than configuring the logging side, because it keeps the decision next to the workload and any namespace can opt out the same way.
+
+If your namespaces are created by Argo CD's `CreateNamespace=true` there is no `Namespace` object in Git to label, so use `syncPolicy.managedNamespaceMetadata.labels`.
 
 ---
 
