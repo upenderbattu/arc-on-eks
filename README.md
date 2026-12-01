@@ -69,7 +69,9 @@ docs/
   isolation.md              the threat model, attacker-ordered
 ```
 
-**Still to come** (listed so the gap is explicit): `terraform/` for the Pod Identity associations and the trusted runner's IAM role, and cold-start measurements.
+Plus `terraform/` — the two IAM identities, the GitHub App secret container, and a build cache bucket. See [`terraform/README.md`](terraform/README.md).
+
+**Still to come** (listed so the gap is explicit): cold-start measurements.
 
 ---
 
@@ -187,7 +189,9 @@ There are two ways and the obvious one is usually wrong.
 
 **Job-level (GitHub OIDC).** `aws-actions/configure-aws-credentials` exchanges GitHub's OIDC token for a role, with a trust policy that can be scoped to a specific repository, branch, or environment. The runner needs no AWS identity at all.
 
-**Prefer OIDC for anything a job does.** Use Pod Identity only for infrastructure the runner itself needs. This repo wires both so the difference is visible, and the trusted scale set's Pod Identity role is deliberately minimal.
+**Prefer OIDC for anything a job does.** Use Pod Identity only for infrastructure the runner itself needs. This repo wires both so the difference is visible, and the trusted scale set's Pod Identity role holds exactly one thing: read/write on the build cache bucket.
+
+The trap on the OIDC side is the trust policy. Omit the `sub` condition, or wildcard it, and **any repository on GitHub** can assume your role — the provider only proves "a GitHub Actions job asked", `sub` proves *which* job. `terraform/variables.tf` rejects an empty subject list and a bare `*`, but nothing can catch `repo:your-org/*`, which is valid and grants the role to every repository in the org including ones that do not exist yet. Enumerate repositories; prefer `environment:` subjects so GitHub can require approval before a token is minted.
 
 ---
 
