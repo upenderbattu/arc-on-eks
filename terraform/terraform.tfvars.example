@@ -1,0 +1,21 @@
+region       = "eu-central-1"
+cluster_name = "ci-runners-euc1"
+github_org   = "example-org"
+
+# Exact `sub` claims allowed to assume the OIDC job role.
+#
+# Enumerate repositories. Read the warning in github-oidc.tf before you reach
+# for a wildcard — `repo:example-org/*` grants the role to every repository in
+# the org, including ones that do not exist yet.
+oidc_allowed_subjects = [
+  "repo:example-org/platform-infra:environment:production",
+  "repo:example-org/platform-infra:ref:refs/heads/main",
+  "repo:example-org/service-api:ref:refs/heads/main",
+]
+
+# An AWS account can hold only one OIDC provider per URL. If another stack in
+# this account already created the GitHub one, set this false and pass the ARN.
+create_github_oidc_provider = true
+# existing_github_oidc_provider_arn = "arn:aws:iam::111122223333:oidc-provider/token.actions.githubusercontent.com"
+
+cache_retention_days = 14
