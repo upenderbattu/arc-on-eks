@@ -1,0 +1,117 @@
+# Base values shared by every runner size. Size overlays (values-small.yaml
+# etc.) are layered on top of this file, in that order.
+gha-runner-scale-set:
+  # Org-level scale set. Use https://github.com/<org>/<repo> to scope to a
+  # single repository instead.
+  githubConfigUrl: https://github.com/example-org
+
+  # Pre-existing Secret, created by External Secrets Operator from your secret
+  # manager. Must contain github_app_id, github_app_installation_id and
+  # github_app_private_key. Never commit the private key.
+  githubConfigSecret: arc-github-app
+
+  # Empty value stops Argo CD's instance label being propagated onto the
+  # ephemeral runner pods. Belt and braces alongside the controller's
+  # excludeLabelPropagationPrefixes. See docs/gotchas.md.
+  labels:
+    argocd.argoproj.io/instance: ""
+
+  annotations:
+    argocd.argoproj.io/compare-options: IgnoreExtraneous
+    argocd.argoproj.io/sync-options: Prune=false
+
+  # ---------------------------------------------------------------------------
+  # containerMode: kubernetes, NOT dind.
+  #
+  # `dind` runs a privileged Docker-in-Docker sidecar. Privileged plus
+  # untrusted CI code is a container escape waiting to happen. In kubernetes
+  # mode the runner asks the API server for a job pod via the container hooks,
+  # so nothing needs to be privileged.
+  #
+  # The cost: job containers need a shared work volume, so every job gets a
+  # PVC. Your storage class must support ReadWriteOnce and should be fast —
+  # this volume is the job's working directory.
+  # ---------------------------------------------------------------------------
+  containerMode:
+    type: "kubernetes"
+    kubernetesModeWorkVolumeClaim:
+      accessModes: ["ReadWriteOnce"]
+      storageClassName: "gp3"
+      resources:
+        requests:
+          storage: 10Gi
+
+  # The runner set must name the controller's service account so the
+  # controller is authorised against it. Must match helm/controller/values.yaml.
+  controllerServiceAccount:
+    namespace: arc-controller
+    name: arc-controller-sa
+
+  template:
+    metadata:
+      annotations:
+        # Without this, Karpenter consolidates the node out from under a
+        # running job. A 40-minute integration test dies at minute 38.
+        karpenter.sh/do-not-disrupt: "true"
+        argocd.argoproj.io/compare-options: IgnoreExtraneous
+        argocd.argoproj.io/sync-options: Prune=false
+      labels:
+        app: gha-runner
+
+    spec:
+      serviceAccountName: arc-runner-sa
+
+      # fsGroup must match the runner's group. The work PVC is mounted
+      # root-owned otherwise and the runner (uid 1001) cannot write to it.
+      securityContext:
+        fsGroup: 123
+
+      # The PVC still comes up owned by root on most CSI drivers, so fix it
+      # before the runner starts. This init container is the fix for the
+      # "permission denied on /home/runner/_work" failure that only appears
+      # once you switch to kubernetes containerMode.
+      initContainers:
+        - name: work-permissions
+          image: ghcr.io/actions/actions-runner:2.327.1
+          command: ["/bin/sh", "-c"]
+          args:
+            - sudo chown -R 1001:123 /home/runner/_work
+          volumeMounts:
+            - name: work
+              mountPath: /home/runner/_work
+
+      containers:
+        - name: runner
+          image: ghcr.io/actions/actions-runner:2.327.1
+          command: ["/home/runner/run.sh"]
+
+          resources:
+            requests:
+              cpu: 500m
+              memory: 512Mi
+            limits:
+              cpu: 1000m
+              memory: 1Gi
+
+          env:
+            # Tells the runner to create job pods instead of containers.
+            - name: ACTIONS_RUNNER_CONTAINER_HOOKS
+              value: /home/runner/k8s/index.js
+            - name: ACTIONS_RUNNER_POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            # Allow jobs that declare no `container:`. Set "true" to force
+            # every job into a container — stricter, but it breaks workflows
+            # that assume they run directly on the runner.
+            - name: ACTIONS_RUNNER_REQUIRE_JOB_CONTAINER
+              value: "false"
+
+          volumeMounts:
+            - name: work
+              mountPath: /home/runner/_work
+
+          securityContext:
+            runAsUser: 1001
+            runAsGroup: 123
+            allowPrivilegeEscalation: false

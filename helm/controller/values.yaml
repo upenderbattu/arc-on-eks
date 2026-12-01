@@ -1,0 +1,44 @@
+# Values for the upstream chart are nested under its dependency name.
+gha-runner-scale-set-controller:
+  replicaCount: 1
+
+  serviceAccount:
+    create: true
+    name: arc-controller-sa
+
+  # ---------------------------------------------------------------------------
+  # The single most important setting if you run ARC under a GitOps controller.
+  #
+  # ARC copies labels from the AutoscalingRunnerSet onto the ephemeral runner
+  # pods it creates. Argo CD stamps `argocd.argoproj.io/instance` onto every
+  # resource it manages. Without this exclusion, that label is propagated to
+  # runner pods, Argo CD concludes it owns them, and then spends its life
+  # fighting the ARC controller over objects that are created and destroyed
+  # once per CI job.
+  #
+  # Symptom: the runner-set Application flaps between Synced and OutOfSync,
+  # and pruning races with job execution. See docs/gotchas.md.
+  # ---------------------------------------------------------------------------
+  flags:
+    excludeLabelPropagationPrefixes:
+      - "argocd.argoproj.io/"
+      - "app.kubernetes.io/"
+
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop:
+        - ALL
+
+  logLevel: info
+  logFormat: json

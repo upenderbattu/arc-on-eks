@@ -1,0 +1,49 @@
+# runs-on: arc-small   — default tier. Warm pool of 1, high ceiling.
+#
+# NOTE: the whole `containers` entry is repeated here rather than just the
+# resources block. Helm merges maps but REPLACES lists, and `containers` is a
+# list, so a partial override silently drops image/env/volumeMounts. This
+# duplication is forced by Helm semantics. See docs/gotchas.md.
+gha-runner-scale-set:
+  runnerScaleSetName: arc-small
+  minRunners: 1
+  maxRunners: 50
+
+  template:
+    metadata:
+      labels:
+        runner-size: small
+    spec:
+      containers:
+        - name: runner
+          image: ghcr.io/actions/actions-runner:2.327.1
+          command: ["/home/runner/run.sh"]
+          resources:
+            requests:
+              cpu: 500m
+              memory: 512Mi
+            limits:
+              cpu: 1000m
+              memory: 1Gi
+          env:
+            - name: ACTIONS_RUNNER_CONTAINER_HOOKS
+              value: /home/runner/k8s/index.js
+            - name: ACTIONS_RUNNER_POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: ACTIONS_RUNNER_REQUIRE_JOB_CONTAINER
+              value: "false"
+          volumeMounts:
+            - name: work
+              mountPath: /home/runner/_work
+          securityContext:
+            runAsUser: 1001
+            runAsGroup: 123
+            allowPrivilegeEscalation: false
+
+  containerMode:
+    kubernetesModeWorkVolumeClaim:
+      resources:
+        requests:
+          storage: 10Gi

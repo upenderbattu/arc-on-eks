@@ -1,0 +1,15 @@
+apiVersion: v2
+name: arc-runner-set
+description: >-
+  Umbrella chart around the upstream gha-runner-scale-set. One release per
+  runner size (and per trust tier), driven by the values-*.yaml overlays and
+  an Argo CD matrix ApplicationSet. The Helm release name becomes the
+  `runs-on:` label, so release naming is a user-facing API — pick it carefully.
+type: application
+version: 0.1.0
+appVersion: "0.13.0"
+
+dependencies:
+  - name: gha-runner-scale-set
+    version: 0.13.0
+    repository: oci://ghcr.io/actions/actions-runner-controller-charts

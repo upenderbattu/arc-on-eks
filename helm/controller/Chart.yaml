@@ -1,0 +1,14 @@
+apiVersion: v2
+name: arc-controller
+description: >-
+  Umbrella chart around the upstream gha-runner-scale-set-controller.
+  Exists so the upstream version is pinned in Git and our values are
+  reviewable in one place rather than living in a CI command line.
+type: application
+version: 0.1.0
+appVersion: "0.13.0"
+
+dependencies:
+  - name: gha-runner-scale-set-controller
+    version: 0.13.0
+    repository: oci://ghcr.io/actions/actions-runner-controller-charts

@@ -1,0 +1,57 @@
+# One Application per (cluster x size). Adding a size is one list entry;
+# adding a cluster is one list entry. Neither requires touching the chart.
+#
+# The Helm release name becomes the GitHub runner scale set name, which is
+# what developers put in `runs-on:`. Release naming is a public API here.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: arc-runner-sets
+  namespace: argocd
+  annotations:
+    # Runner sets need the controller's CRDs to exist first.
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - matrix:
+        generators:
+          - list:
+              elements:
+                - cluster: ci-runners-euc1
+                  region: eu-central-1
+          - list:
+              elements:
+                - size: small
+                - size: medium
+                - size: large
+                - size: xlarge
+  template:
+    metadata:
+      name: "arc-{{ .size }}-{{ .cluster }}"
+    spec:
+      project: platform
+      source:
+        repoURL: https://github.com/upenderbattu/arc-on-eks.git
+        targetRevision: main
+        path: helm/runner-set
+        helm:
+          releaseName: "arc-{{ .size }}"
+          valueFiles:
+            - values.yaml
+            - values-{{ .size }}.yaml
+      destination:
+        name: "{{ .cluster }}"
+        namespace: arc-runners
+      syncPolicy:
+        # Deliberately NOT automated with prune.
+        #
+        # Runner pods are created and destroyed once per CI job by the ARC
+        # controller. An Argo CD reconcile loop with prune enabled will
+        # eventually delete a pod that is mid-job. Sync runner sets manually,
+        # or enable selfHeal only once you have confirmed Argo CD is not
+        # claiming ownership of the ephemeral pods.
+        syncOptions:
+          - CreateNamespace=true
+          - Prune=false

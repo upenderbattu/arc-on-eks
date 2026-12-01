@@ -47,22 +47,21 @@ Two properties fall out of this shape and both matter:
 ## What's in here
 
 ```
-terraform/           IAM for the controller + runner Pod Identity associations,
-                     Karpenter NodePools for trusted and untrusted runners
 helm/
-  controller/        gha-runner-scale-set-controller values
-  trusted/           gha-runner-scale-set values — org jobs, AWS access
-  untrusted/         gha-runner-scale-set values — fork PRs, no credentials
-policy/
-  networkpolicy-untrusted.yaml   egress allowlist for the untrusted set
-  imds-block.yaml                blocks 169.254.169.254 from runner pods
-.github/workflows/
-  selfhosted-smoke.yml           runs on these runners; proves it works
-  fork-pr-isolation.yml          asserts the untrusted set has no AWS identity
+  controller/            umbrella chart pinning gha-runner-scale-set-controller
+  runner-set/            umbrella chart pinning gha-runner-scale-set
+    values.yaml          shared base — containerMode, security context, hooks
+    values-small.yaml    ─┐
+    values-medium.yaml    │ one release per size; the release name becomes
+    values-large.yaml     │ the runs-on label
+    values-xlarge.yaml   ─┘
+argocd/
+  runner-sets-appset.yaml   matrix ApplicationSet: cluster x size
 docs/
-  isolation.md       the threat model, in detail
-  cold-start.md      measurements and how they were taken
+  gotchas.md             five things that cost real time — read this one
 ```
+
+**Still to come** (not yet written, listed so the gap is explicit): `terraform/` for Pod Identity and Karpenter NodePools, `policy/` for the untrusted egress allowlist and IMDS block, `helm/runner-set/values-untrusted.yaml`, the isolation test workflow, and cold-start measurements.
 
 ---
 
@@ -95,8 +94,29 @@ helm install trusted \
 # then, in any workflow in the org:
 jobs:
   build:
-    runs-on: trusted
+    runs-on: arc-small
 ```
+
+---
+
+## Runner sizes
+
+Rather than one runner shape and hoping, there's a size ladder. A developer picks capacity with `runs-on:` and never thinks about nodes.
+
+| `runs-on:` | min | max | CPU req → limit | Memory req → limit | Work PVC |
+|---|---:|---:|---|---|---:|
+| `arc-small` | 1 | 50 | 500m → 1 | 512Mi → 1Gi | 10Gi |
+| `arc-medium` | 1 | 30 | 1 → 2 | 2Gi → 4Gi | 20Gi |
+| `arc-large` | 0 | 20 | 2 → 4 | 4Gi → 8Gi | 30Gi |
+| `arc-xlarge` | 0 | 10 | 4 → 8 | 8Gi → 16Gi | 50Gi |
+
+Two deliberate choices in that table.
+
+**`minRunners` is 1 for small and medium, 0 for large and xlarge.** The cheap sizes keep a warm runner so the common case has no cold start. The expensive sizes scale to zero, because an idle xlarge costs more than the cold start it saves.
+
+**`maxRunners` falls as size rises.** It's the real cost ceiling — an xlarge pins most of a node, so ten of them is already a lot of compute. Requests control packing; `maxRunners` controls the bill.
+
+Adding a size is one entry in the ApplicationSet's list plus one values file. Adding a cluster is one entry. Neither touches the chart.
 
 ---
 
@@ -185,6 +205,14 @@ There are two ways and the obvious one is usually wrong.
 ## Not included, on purpose
 
 Enterprise-level scale sets, multi-cluster federation, autoscaling on queue depth across clusters, and the legacy `RunnerDeployment` / `HorizontalRunnerAutoscaler` API. The legacy mode still works but new deployments should use scale sets.
+
+---
+
+## Running ARC under GitOps
+
+If you drive ARC with Argo CD, there is one failure mode you will hit and it is not obvious: **Argo CD and the ARC controller end up fighting over the ephemeral runner pods.** ARC propagates labels from the scale set onto pods it creates, Argo CD's ownership model is label-based, so Argo CD concludes it owns objects that are created and destroyed once per CI job — and with pruning on, eventually deletes one mid-job.
+
+The fix is `excludeLabelPropagationPrefixes` on the controller, plus blanking the instance label on the scale set, plus `Prune=false`. Full explanation, with the other four things that cost real time, in **[`docs/gotchas.md`](docs/gotchas.md)** — start there if you're debugging rather than building.
 
 ---
 

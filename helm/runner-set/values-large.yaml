@@ -1,0 +1,45 @@
+# runs-on: arc-large   — scales to zero. Expensive enough that an idle warm
+# runner is not worth the cold start it saves.
+gha-runner-scale-set:
+  runnerScaleSetName: arc-large
+  minRunners: 0
+  maxRunners: 20
+
+  template:
+    metadata:
+      labels:
+        runner-size: large
+    spec:
+      containers:
+        - name: runner
+          image: ghcr.io/actions/actions-runner:2.327.1
+          command: ["/home/runner/run.sh"]
+          resources:
+            requests:
+              cpu: 2000m
+              memory: 4Gi
+            limits:
+              cpu: 4000m
+              memory: 8Gi
+          env:
+            - name: ACTIONS_RUNNER_CONTAINER_HOOKS
+              value: /home/runner/k8s/index.js
+            - name: ACTIONS_RUNNER_POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: ACTIONS_RUNNER_REQUIRE_JOB_CONTAINER
+              value: "false"
+          volumeMounts:
+            - name: work
+              mountPath: /home/runner/_work
+          securityContext:
+            runAsUser: 1001
+            runAsGroup: 123
+            allowPrivilegeEscalation: false
+
+  containerMode:
+    kubernetesModeWorkVolumeClaim:
+      resources:
+        requests:
+          storage: 30Gi
